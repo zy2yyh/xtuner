@@ -513,6 +513,16 @@ def deepseek_v41_vl_sft_collator(
                 )
                 continue
             kept_instance.append(data)
+        # Causal shift drops the final token of the pack, so a trailing item ending on IMAGE_END
+        # would lose its closing delimiter; non-trailing items keep all their tokens intact.
+        while (
+            kept_instance and kept_instance[-1]["input_ids"] and kept_instance[-1]["input_ids"][-1] == image_token_id
+        ):
+            bad = kept_instance.pop()
+            logger.warning(
+                f"DeepSeek-V4.1 trailing sample ends on IMAGE_END (num_tokens={bad.get('num_tokens')}); "
+                "discard from pack before causal shift."
+            )
         if not kept_instance:
             # Every item of the pack was dropped: fall back to an item without loss. Raising here
             # would let one bad sample halt training.
