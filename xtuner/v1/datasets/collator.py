@@ -4,7 +4,7 @@ import torch
 from typing_extensions import TypedDict
 
 from xtuner.v1.data_proto import SequenceContext
-from xtuner.v1.data_proto.messages.deepseek_v41_chat import llm_grid, num_image_tokens
+from xtuner.v1.data_proto.messages.deepseek_v41_chat import IMAGE_END, llm_grid, num_image_tokens
 from xtuner.v1.utils import IGNORE_INDEX, get_logger
 from xtuner.v1.utils.pad import pad_to_max_length
 
@@ -47,6 +47,11 @@ def build_text_ctx_labels(
     if isinstance(instance, dict):
         instance = [instance]
 
+    instance = _fit_to_budget(instance, pack_max_length)
+    return _shift_and_pad(instance, pack_max_length, padding_token_idx, pack_to_max_length, pad_chunk_size)
+
+
+def _fit_to_budget(instance: Sequence[DataItem], pack_max_length: int) -> Sequence[DataItem]:
     if (total_num_tokens := sum(i["num_tokens"] for i in instance)) > pack_max_length:
         logger.warning(
             f"Found packed sample with {total_num_tokens} tokens, which is larger than the `pack_max_length`"
@@ -58,7 +63,7 @@ def build_text_ctx_labels(
                 if drop_from != 0:
                     instance = instance[:drop_from]
                 else:
-                    data_item = instance[0]
+                    data_item = instance[0].copy()
                     data_item["input_ids"] = data_item["input_ids"][:pack_max_length]
                     data_item["labels"] = data_item["labels"][:pack_max_length]
                     data_item["num_tokens"] = len(data_item["input_ids"])
@@ -67,6 +72,16 @@ def build_text_ctx_labels(
             else:
                 total_num_tokens -= instance[drop_from]["num_tokens"]
 
+    return instance
+
+
+def _shift_and_pad(
+    instance: Sequence[DataItem],
+    pack_max_length: int,
+    padding_token_idx: int,
+    pack_to_max_length: bool,
+    pad_chunk_size: int,
+) -> tuple[SequenceContext, torch.Tensor, Sequence[DataItem]]:
     input_ids = torch.cat([torch.tensor(i["input_ids"]).view(1, -1) for i in instance], dim=-1)
     labels = torch.cat([torch.tensor(i["labels"]).view(1, -1) for i in instance], dim=-1)
     input_ids = input_ids[:, :-1]
@@ -513,17 +528,15 @@ def deepseek_v41_vl_sft_collator(
                 )
                 continue
             kept_instance.append(data)
-        # Causal shift drops the final token of the pack, so a trailing item ending on IMAGE_END
-        # would lose its closing delimiter; non-trailing items keep all their tokens intact.
-        while (
-            kept_instance and kept_instance[-1]["input_ids"] and kept_instance[-1]["input_ids"][-1] == image_token_id
-        ):
-            bad = kept_instance.pop()
-            logger.warning(
-                f"DeepSeek-V4.1 trailing sample ends on IMAGE_END (num_tokens={bad.get('num_tokens')}); "
-                "discard from pack before causal shift."
-            )
-        if not kept_instance:
+        # 裁剪或丢尾项后才能确定移位会删掉哪一个位置。
+        instance = _fit_to_budget(kept_instance, pack_max_length)
+        while instance and instance[-1]["num_tokens"]:
+            tail = instance[-1]
+            if tail["mm_token_type_ids"][0, tail["num_tokens"] - 1] != IMAGE_END:
+                break
+            logger.warning("DeepSeek-V4.1 trailing sample ends on IMAGE_END; discard before causal shift.")
+            instance = instance[:-1]
+        if not instance:
             # Every item of the pack was dropped: fall back to an item without loss. Raising here
             # would let one bad sample halt training.
             no_loss_placeholder: DeepseekV41VLDataItem = {
@@ -534,9 +547,9 @@ def deepseek_v41_vl_sft_collator(
                 "num_img_tokens": [0],
                 "mm_token_type_ids": torch.zeros((1, 2), dtype=torch.long),
             }
-            kept_instance = [no_loss_placeholder]
-        seq_ctx, shifted_labels, instance = build_text_ctx_labels(  # type: ignore
-            kept_instance,
+            instance = [no_loss_placeholder]
+        seq_ctx, shifted_labels, instance = _shift_and_pad(  # type: ignore
+            instance,
             pack_max_length,
             padding_token_idx,
             pack_to_max_length,
@@ -551,7 +564,7 @@ def deepseek_v41_vl_sft_collator(
 
         # The token types go through the same drop of the last token and the same padding as
         # `input_ids`, and each item is cut to its own token length first: the single-oversized-item
-        # truncation in `build_text_ctx_labels` knows nothing about them.
+        # truncation in `_fit_to_budget` knows nothing about them.
         mm_token_type_ids = torch.cat([i["mm_token_type_ids"][:, : len(i["input_ids"])] for i in instance], dim=-1)
         mm_token_type_ids = mm_token_type_ids[:, :-1]
         if seq_ctx.num_padding > 0:
@@ -562,16 +575,12 @@ def deepseek_v41_vl_sft_collator(
             f"mm_token_type_ids length {mm_token_type_ids.shape[-1]} != input_ids length {seq_ctx.input_ids.shape[-1]}"
         )
 
-        # The items that were corrupt on arrival are gone, so a mismatch here means the pack-level
-        # truncation of `build_text_ctx_labels` cut through an image span: a packing bug, which must
-        # stay loud instead of silently training on half a span.
-        for data in instance:
-            placeholders = data["input_ids"].count(image_token_id)
-            expected = _deepseek_v41_span_tokens(data, downsample_ratio)
-            assert placeholders == expected, (
-                f"DeepSeek-V4.1 image placeholder count {placeholders} != expected {expected} after pack "
-                "truncation; pack_max_length is too small to hold this sample's image span."
-            )
+        # 必须核对模型实际收到的移位后序列，原样本仍可能包含已被裁掉的图像位置。
+        expected = sum(_deepseek_v41_span_tokens(data, downsample_ratio) for data in instance)
+        visual = seq_ctx.input_ids == image_token_id
+        assert visual.sum().item() == expected and torch.equal(visual, mm_token_type_ids != 0), (
+            f"DeepSeek-V4.1 image IDs or token types disagree with {expected} visual tokens after pack truncation"
+        )
 
         seq_ctx.pixel_values = pixel_values  # type: ignore
         seq_ctx.image_grid_thw = image_grid_thw
