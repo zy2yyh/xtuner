@@ -32,7 +32,7 @@ class OpenaiTokenizeFunction(CachableTokenizeFunction[DataItem]):
         tokenizer_hash: str | None = None,
         max_length: int | None = None,
         hash: str | None = None,
-        literal_special_tokens: bool = False,
+        literal_special_tokens: bool | None = None,
     ):
         assert chat_template in CHAT_TEMPLATE_MAP, (
             f"chat_template {chat_template} not found in {CHAT_TEMPLATE_MAP.keys()}"
@@ -42,7 +42,9 @@ class OpenaiTokenizeFunction(CachableTokenizeFunction[DataItem]):
         self._hash = hash
         self._tokenizer_hash = tokenizer_hash
         self.max_length = max_length
-        self.literal_special_tokens = literal_special_tokens
+        self.literal_special_tokens = (
+            chat_template == "deepseek-v4.1" if literal_special_tokens is None else literal_special_tokens
+        )
         if chat_template in {"glm5.2", "glm5.3"} and hash is not None:
             logger.warning(
                 "GLM text SFT uses an explicit hash: change it and rebuild preprocessing/packing caches "
@@ -132,7 +134,7 @@ class OpenaiTokenizeFunctionConfig(BaseModel):
     chat_template: Annotated[str, Parameter(group="tokenize_fn")]
     max_length: int | None = None
     hash: Annotated[str | None, Parameter(group="tokenize_fn")] = None
-    literal_special_tokens: bool = False
+    literal_special_tokens: bool | None = None
 
     def build(
         self, tokenizer, tokenizer_hash: str | None = None, anno_name: str | None = None, **kwargs

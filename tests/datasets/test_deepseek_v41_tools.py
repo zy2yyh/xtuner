@@ -331,9 +331,9 @@ class TestStructuredSFT:
                 {"role": "assistant", "thinking": f"world{EOS}thanks", "content": "Sure"},
             ]
         }
-        full = OpenaiTokenizeFunction(tokenizer, "deepseek-v4.1")(row)
+        full = OpenaiTokenizeFunction(tokenizer, "deepseek-v4.1", literal_special_tokens=False)(row)
         limit = full["labels"].index(tokenizer.convert_tokens_to_ids(EOS)) + 1
-        limited = OpenaiTokenizeFunction(tokenizer, "deepseek-v4.1", max_length=limit)
+        limited = OpenaiTokenizeFunction(tokenizer, "deepseek-v4.1", max_length=limit, literal_special_tokens=False)
         assert limited(row)["num_tokens"] == 0
 
     @pytest.mark.parametrize("only_last", [True, False])
