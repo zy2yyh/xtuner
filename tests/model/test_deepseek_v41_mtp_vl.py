@@ -204,10 +204,11 @@ class TestDSparkVisionLanguage:
         entry = trainer.dataloader_cfg.dataset_config_list[0]
         assert entry["dataset"].anno_path == data
         if vl:
-            # 默认按像素限制单图面积，显式的像素和视觉 token 预算应分别传到分词配置。
+            # 默认沿用模型的图像预算，显式设置的像素和视觉 token 上限应分别传到分词配置。
             tokenize = entry["tokenize_fn"]
             assert tokenize.max_length == 16384 and tokenize.literal_special_tokens
-            assert tokenize.max_pixels == (262144 if node_rank else 1048576)
+            assert ("VL_MAX_PIXELS" in settings) == bool(node_rank)
+            assert tokenize.max_pixels == (262144 if node_rank else None)
             assert tokenize.min_pixels == (7056 if node_rank else None)
             assert tokenize.max_image_tokens == (128 if node_rank else None)
             assert entry["dataset"].cache_tag == ("custom" if node_rank else "deepseek_v41_vl_16384")

@@ -43,8 +43,6 @@ export DATASET_SAMPLE_RATIO="${DATASET_SAMPLE_RATIO:-1.0}"
 # Keep complete image spans when packing image-text examples.
 export PACK_MAX_LENGTH="${PACK_MAX_LENGTH:-16384}"
 export SAMPLE_MAX_LENGTH="${SAMPLE_MAX_LENGTH:-${PACK_MAX_LENGTH}}"
-# Limit the padded pixels per image. VL_MAX_IMAGE_TOKENS independently bounds the language span.
-export VL_MAX_PIXELS="${VL_MAX_PIXELS:-1048576}"
 # Keep eight packed rows per update across one or two nodes.
 export GLOBAL_BATCH_SIZE="${GLOBAL_BATCH_SIZE:-8}"
 export TOTAL_STEP="${TOTAL_STEP:-20}"
